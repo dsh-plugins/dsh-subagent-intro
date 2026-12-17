@@ -1,10 +1,13 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
-import type { HostAPI } from '@dsh-plugin/dsh-loader'
-import { defineConfig } from '@dsh-plugin/dsh-loader/config'
-import type { ConfigHandle } from '@dsh-plugin/dsh-loader/config'
+import {
+  defineConfig,
+  detectProfileDir,
+  registerPluginConfig,
+  type ConfigHandle,
+} from '@dsh-plugin/dsh-config-api/host'
 import { resolveConfig } from './config.js'
 import type { ResolvedConfig } from './config.js'
 import { removeLegacyConfig } from './legacy-patch.js'
@@ -65,68 +68,94 @@ async function readIfPresent(path: string): Promise<string | undefined> {
   }
 }
 
+async function writeFileAtomic(filePath: string, content: string, mode = 0o600): Promise<void> {
+  const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
+  try {
+    await writeFile(tempPath, content, { encoding: 'utf8', mode })
+    await rename(tempPath, filePath)
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
 async function cleanLegacyPatch(
-  profile: HostAPI['profile'],
   path: string,
   patchPath: string,
   before: string,
   cleaned: string,
   handle: ConfigHandle<ResolvedConfig>,
 ): Promise<void> {
-  await profile.withPackageLock(async () => {
-    // 只在当前 profile 中确实存在目标配置时清理旧文件。
-    const disk = JSON.parse(await readFile(path, 'utf8'))
-    const saved = handle.get()
-    if (disk.formatVersion !== 1 || disk.revision !== saved.revision || !isDeepStrictEqual(disk.value, saved.value)) {
-      throw new Error('当前配置档中的 JSON 与已保存配置不一致')
-    }
-    if (await readIfPresent(patchPath) !== before) {
-      throw new Error('迁移期间 YAML 配置发生变化')
-    }
-    await profile.writeFileAtomic(patchPath, cleaned, { mode: 0o600 })
-  })
+  // 只在当前 profile 中确实存在目标配置时清理旧文件。
+  const disk = JSON.parse(await readFile(path, 'utf8'))
+  const saved = handle.get()
+  if (disk.formatVersion !== 1 || disk.revision !== saved.revision || !isDeepStrictEqual(disk.value, saved.value)) {
+    throw new Error('当前配置档中的 JSON 与已保存配置不一致')
+  }
+  if (await readIfPresent(patchPath) !== before) {
+    throw new Error('迁移期间 YAML 配置发生变化')
+  }
+  await writeFileAtomic(patchPath, cleaned, 0o600)
 }
 
 /** 注册 JSON 存储，并在宿主释放升级事务的文件锁后迁移旧配置。 */
 export async function registerSettings(
-  ctx: Context & { dshLoader: HostAPI },
+  ctx: Context,
   legacy: ResolvedConfig,
 ): Promise<() => ResolvedConfig> {
-  const loader = ctx.dshLoader
-  const profile = loader.profile
-  const directory = profile.directory
-  const path = join(directory, 'config', CONFIG_ID, 'config.json')
-  const patchPath = join(directory, 'cordis.patch.yml')
+  const directory = detectProfileDir(
+    ctx as { baseUrl?: string; get?(name: string): unknown },
+    { moduleUrl: import.meta.url },
+  )
+  const path = directory === undefined ? undefined : join(directory, 'config', CONFIG_ID, 'config.json')
+  const patchPath = directory === undefined ? undefined : join(directory, 'cordis.patch.yml')
   const defaults = resolveConfig({})
-  const hasSavedFile = await readIfPresent(path) !== undefined
+  const hasSavedFile = path !== undefined && await readIfPresent(path) !== undefined
   let before: string | undefined
   let cleaned: string | undefined
-  try {
-    before = await readIfPresent(patchPath)
-    if (before !== undefined) {
-      const patch = removeLegacyConfig(before)
-      if (patch !== undefined) {
-        if (!hasSavedFile && !patch.computed) {
-          const parsed = parsePortable(JSON.stringify({
-            plugin: PORTABLE_PLUGIN, version: PORTABLE_VERSION, config: patch.config ?? {},
-          }))
-          if (!parsed.ok) {
-            throw new Error(parsed.error)
+  if (patchPath !== undefined) {
+    try {
+      before = await readIfPresent(patchPath)
+      if (before !== undefined) {
+        const patch = removeLegacyConfig(before)
+        if (patch !== undefined) {
+          if (!hasSavedFile && !patch.computed) {
+            const parsed = parsePortable(JSON.stringify({
+              plugin: PORTABLE_PLUGIN, version: PORTABLE_VERSION, config: patch.config ?? {},
+            }))
+            if (!parsed.ok) {
+              throw new Error(parsed.error)
+            }
+            legacy = parsed.config
           }
-          legacy = parsed.config
+          cleaned = patch.text
         }
-        cleaned = patch.text
       }
+    } catch (error) {
+      ctx.logger.error('subagent-intro: 无法读取待迁移的 YAML 配置', error)
     }
-  } catch (error) {
-    ctx.logger.error('subagent-intro: 无法读取待迁移的 YAML 配置', error)
   }
 
   // 注册会向 Web 发布首份快照，迁移期间的编辑也必须从旧配置开始。
   const initial = initialValues(hasSavedFile ? defaults : legacy)
-  const handle = await loader.config.register<ResolvedConfig>(
-    { effect: register => ctx.effect(() => register() ?? []) },
+  const configCtx: Parameters<typeof registerPluginConfig>[0] = {
+    baseUrl: (ctx as { baseUrl?: string }).baseUrl,
+    get: key => ctx.get(key),
+    ...(typeof ctx.inject === 'function'
+      ? {
+          inject: (names, cb) => ctx.inject(names as never, scope => cb({
+            baseUrl: (scope as { baseUrl?: string }).baseUrl,
+            get: key => scope.get(key),
+            effect: fn => scope.effect(() => fn() ?? (() => {})),
+          })),
+        }
+      : {}),
+    effect: fn => ctx.effect(() => fn() ?? (() => {})),
+  }
+  const handle = await registerPluginConfig<ResolvedConfig>(
+    configCtx,
     createTemplate(initial),
+    { moduleUrl: import.meta.url, profileDir: directory },
   )
   if (!hasSavedFile && handle.get().revision === 0
     && (cleaned !== undefined || !isDeepStrictEqual(legacy, defaults))) {
@@ -138,12 +167,12 @@ export async function registerSettings(
   }
   let saved = handle.get()
   handle.watch(snapshot => { saved = snapshot })
-  if (before !== undefined && cleaned !== undefined && (hasSavedFile || saved.revision > 0)) {
+  if (path !== undefined && patchPath !== undefined && before !== undefined && cleaned !== undefined && (hasSavedFile || saved.revision > 0)) {
     const originalPatch = before
     const cleanedPatch = cleaned
     ctx.effect(() => {
       const pending = setImmediate(() => {
-        void cleanLegacyPatch(profile, path, patchPath, originalPatch, cleanedPatch, handle).catch((error: unknown) => {
+        void cleanLegacyPatch(path, patchPath, originalPatch, cleanedPatch, handle).catch((error: unknown) => {
           ctx.logger.error('subagent-intro: 无法清理旧 YAML 配置', error)
         })
       })

@@ -7,7 +7,6 @@ const CLIENT_EXTERNALS = [
   'react-dom',
   'react-dom/client',
   '@deepseek-ai/cordis',
-  '@dsh-plugin/dsh-loader/client',
 ]
 
 export default {
@@ -20,6 +19,7 @@ export default {
   clean: false,
   external: [...CLIENT_EXTERNALS],
   noExternal: (specifier) => (CLIENT_EXTERNALS.includes(specifier) ? undefined : true),
+  define: { 'process.env.NODE_ENV': JSON.stringify('production') },
   inputOptions: {
     platform: 'browser',
     resolve: {

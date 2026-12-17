@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { ConfigPanelProps, DshLoaderUi } from '@dsh-plugin/dsh-loader/client'
+import { createConfigModelSource, mountPluginConfig, type ConfigPanelProps } from '@dsh-plugin/dsh-config-api/client'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, CSSProperties, ReactElement } from 'react'
 import type { PortableConfig } from '../portable.js'
@@ -15,27 +15,6 @@ interface CatalogModel {
   readonly providerName: string
   readonly id: string
   readonly name: string
-}
-
-/** `remote.session.modelCatalog()` 的返回结构，只声明本插件用到的字段。 */
-type ModelCatalogResult =
-  | {
-    readonly ok: true
-    readonly value: {
-      readonly groups: readonly {
-        readonly id: string
-        readonly name: string
-        readonly models: readonly { readonly id: string; readonly name: string }[]
-      }[]
-    }
-  }
-  | { readonly ok: false; readonly error: { readonly code: string; readonly message: string } }
-
-/** 宿主在浏览器端补齐的 Cordis 服务。 */
-declare module '@deepseek-ai/cordis' {
-  interface Context {
-    remote: { session: { modelCatalog(): Promise<ModelCatalogResult> } }
-  }
 }
 
 /** 编辑期的一条模型条目：可选字段以空串表示「未填写」。 */
@@ -84,30 +63,38 @@ interface PendingEdits {
 const EMPTY_MODEL: ModelDraft = { model: '', provider: '', name: '', ability: '', scenario: '', timing: '' }
 
 export const name = '@dsh-plugin/dsh-subagent-intro'
-export const inject = ['dshLoaderUi', 'remote', 'remote.session']
+export const inject = ['slots']
 
 /** 将编辑区挂到配置卡片，并从宿主模型目录提供可选条目。 */
-export function apply(ctx: Context & { dshLoaderUi: Pick<DshLoaderUi, 'config'> }): void {
+export function apply(ctx: Context): void {
+  const slots = ctx.get('slots') as Parameters<typeof mountPluginConfig>[0]['slots'] | undefined
+  const clientCtx: Parameters<typeof mountPluginConfig>[0] = {
+    ...(slots ? { slots } : {}),
+    get: key => ctx.get(key),
+    inject: (names, cb) => ctx.inject(names as never, scope => cb({
+      get: key => scope.get(key),
+      effect: fn => scope.effect(() => fn() ?? (() => {})),
+    })),
+    effect: fn => ctx.effect(() => fn() ?? (() => {})),
+  }
+  const loadModels = createConfigModelSource(clientCtx)
   const loadCatalog = async (): Promise<CatalogModel[]> => {
-    const response = await ctx.remote.session.modelCatalog()
-    if (!response.ok) {
-      throw new Error(`${response.error.code}: ${response.error.message}`)
-    }
-    return response.value.groups.flatMap(group => group.models.map(model => ({
+    const list = await loadModels(new AbortController().signal)
+    return list.groups.flatMap(group => group.models.map(model => ({
       provider: group.id,
       providerName: group.name,
       id: model.id,
       name: model.name,
     })))
   }
-  ctx.dshLoaderUi.config.registerPanel(
-    { effect: register => ctx.effect(() => register() ?? []) },
-    {
-      configId: CONFIG_ID,
+  mountPluginConfig(clientCtx, {
+    id: CONFIG_ID,
+    packageName: name,
+    panels: [{
       id: 'editor',
       component: ({ view, client }) => <SubagentIntroSettings snapshot={view} client={client} loadCatalog={loadCatalog} />,
-    },
-  )
+    }],
+  })
 }
 
 function toDraft(config: PortableConfig): Draft {

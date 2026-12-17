@@ -1,5 +1,4 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { HostAPI } from '@dsh-plugin/dsh-loader'
 import { Config, resolveConfig } from './config.js'
 import type { AssembleContext, PreStepDecision, PreStepPayload, SessionLike } from './host.js'
 import { renderIntroText } from './render.js'
@@ -13,7 +12,7 @@ export const name = '@dsh-plugin/dsh-subagent-intro'
 /** 位于宿主 TOOL_SUBAGENT(2800) 段落之前，紧邻子代理工具说明。 */
 const SECTION_ORDER = 2790
 
-export const inject = ['systemPrompt', 'tools', 'dshLoader']
+export const inject = ['systemPrompt', 'tools']
 
 /**
  * 判断会话当前生效的系统提示词是否已经包含本段贡献。
@@ -43,7 +42,7 @@ function sessionShowsContribution(session: SessionLike, contribution: string): b
   return false
 }
 
-export async function apply(ctx: Context & { dshLoader: HostAPI }, config: Config): Promise<void> {
+export async function apply(ctx: Context, config: Config): Promise<void> {
   const readSettings = await registerSettings(ctx, resolveConfig(config))
 
   /**

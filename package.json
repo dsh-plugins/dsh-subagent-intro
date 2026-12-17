@@ -37,7 +37,7 @@
     "client": {
       "platform": "web",
       "inject": [
-        "@dsh-plugin/dsh-loader"
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
       ]
     }
   },
@@ -47,26 +47,25 @@
     "test": "node --test test/*.test.ts"
   },
   "dependencies": {
-    "@deepseek-ai/schemastery": "^3.19.0",
+    "@deepseek-ai/schemastery": "^3.20.1",
+    "@dsh-plugin/dsh-config-api": "^0.1.1",
     "yaml": "^2.9.1"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@dsh-plugin/dsh-loader": "^2.0.0-dev.45572825995"
+    "@deepseek-ai/cordis": "^4.2.1"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@dsh-plugin/dsh-loader": "2.0.0-dev.45572825995",
-    "@types/node": "^22.10.0",
-    "@types/react": "^18.3.31",
-    "@types/react-dom": "^18.3.7",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
+    "@deepseek-ai/cordis": "4.2.1",
+    "@types/node": "^24.13.3",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "tsdown": "^0.23.7",
     "typescript": "^5.9.2"
   },
   "engines": {
-    "node": ">=24.9.0",
-    "dsh": ">=0.2.0-0"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "^0.3.0-rc.3"
   }
 }

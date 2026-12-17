@@ -1,2 +1,2 @@
 minimumReleaseAgeExclude:
-  - '@dsh-plugin/dsh-loader@2.0.0-dev.45572825995'
+  - '@dsh-plugin/dsh-config-api@0.1.1'
